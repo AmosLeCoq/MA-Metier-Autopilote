@@ -2,83 +2,75 @@
 
 namespace autopilote
 {
-    internal static class Drive
+    /// <summary>
+    /// Lois de commande de base (vol plat, tenue de cap, virage à inclinaison donnée).
+    /// Les fonctions "Calcul..." sont pures (testables sans simulateur),
+    /// les fonctions async appliquent le résultat sur les commandes.
+    ///
+    /// Conventions reprises du code d'origine (testées dans le simulateur) :
+    ///  - roulis (PLANE BANK DEGREES, en radians) positif  => aileron positif pour corriger ;
+    ///  - erreur de cap positive (trop à droite)           => palonnier négatif.
+    /// </summary>
+    public static class Drive
     {
-        static bool leftStartHeading = false;
-        // Vol plat
-        public static async Task vol_Plat(Icommandes controls, double angleRoulis)
-        {
-            double angle_max = 0.01;
-            double angle = 0.05;
+        // ---- Réglages (à ajuster en vol) ----
 
-            if (angleRoulis > angle_max)
-                await controls.SetAileron(angle);
+        /// <summary>Gain aileron par radian d'erreur de roulis (0.01 rad => 0.05, comme l'ancien seuil).</summary>
+        public const double GainRoulis = 5.0;
 
-            if (angleRoulis < -angle_max)
-                await controls.SetAileron(-angle);
+        /// <summary>Gain palonnier par degré d'erreur de cap (2° => 0.05, comme l'ancien seuil).</summary>
+        public const double GainCap = 0.025;
 
-            if (Math.Abs(angleRoulis) <= angle_max)
-                await controls.SetAileron(0);
-        }
-        // Toujour tenir le cap
-        public static async Task cap(Icommandes controls, double boussole, double boussole_start)
-        {
-            double angle = 0.05;
-            double boussole_erreur = NormalizeAngle(boussole - boussole_start);
-            double boussole_tolerance = 2;
+        /// <summary>Débattement maximum autorisé pour l'aileron et le palonnier (sécurité).</summary>
+        public const double DebattementMax = 0.2;
 
-            // trop à droite
-            if (boussole_erreur > boussole_tolerance)
-            {
-                await controls.SetRudder(-angle);
-            }
+        /// <summary>Inclinaison utilisée pour spiraler dans une thermique (≈ 40°).</summary>
+        public const double InclinaisonThermique = 0.7;
 
-            // trop à gauche
-            if (boussole_erreur < -boussole_tolerance)
-            {
-                await controls.SetRudder(angle);
-            }
+        // ---- Calculs purs ----
 
-            // ok
-            if (Math.Abs(boussole_erreur) <= boussole_tolerance)
-            {
-                await controls.SetRudder(0);
-            }
-        }
-        // Faire un cercle 
-        public static async Task<bool> CircleLeft(Icommandes controls, double boussole, double boussole_start)
-        {
-            double angle = 0.05;
+        /// <summary>Commande aileron proportionnelle pour atteindre l'inclinaison cible (radians).</summary>
+        public static double CalculAileron(double angleRoulis, double roulisCible = 0)
+            => Clamp(GainRoulis * (angleRoulis - roulisCible), DebattementMax);
 
-            // Virage constant
-            await controls.SetAileron(-angle);
-            await controls.SetRudder(-angle);
-            
-            await controls.SetElevator(0.02);
+        /// <summary>Commande palonnier proportionnelle pour revenir sur le cap de consigne (degrés).</summary>
+        public static double CalculPalonnier(double boussole, double capConsigne)
+            => Clamp(-GainCap * NormalizeAngle(boussole - capConsigne), DebattementMax);
 
-            double diff = NormalizeAngle(boussole - boussole_start);
-
-            // Si la valeur absolue est plus grande que 20°, on a quitté le cap de départ
-            if (Math.Abs(diff) > 80)
-                leftStartHeading = true;
-            // Si on a quitté le cap de départ et qu'on y est revenu, on arrête le cercle (on revient en vol en ligne droite)
-            if (leftStartHeading && Math.Abs(diff) < 80)
-            {
-                await controls.SetAileron(0);
-                await controls.SetRudder(0);
-                await controls.SetElevator(0);
-                leftStartHeading = false;
-                Console.WriteLine("Cercle gauche terminé");
-                return false;
-            }
-            return true;
-        }
-        static double NormalizeAngle(double angle)
+        /// <summary>Ramène un angle en degrés dans l'intervalle ]-180 ; 180].</summary>
+        public static double NormalizeAngle(double angle)
         {
             angle %= 360;
-            if (angle < -180) angle += 360;
+            if (angle <= -180) angle += 360;
             if (angle > 180) angle -= 360;
             return angle;
+        }
+
+        static double Clamp(double value, double max) => Math.Max(-max, Math.Min(max, value));
+
+        // ---- Application sur l'avion ----
+
+        /// <summary>Garde les ailes à plat.</summary>
+        public static Task vol_Plat(Icommandes controls, double angleRoulis)
+            => controls.SetAileron(CalculAileron(angleRoulis));
+
+        /// <summary>Tient le cap de consigne.</summary>
+        public static Task cap(Icommandes controls, double boussole, double capConsigne)
+            => controls.SetRudder(CalculPalonnier(boussole, capConsigne));
+
+        /// <summary>Maintient une inclinaison donnée (virage), avec un peu de profondeur pour ne pas perdre d'altitude.</summary>
+        public static async Task tourner(Icommandes controls, double angleRoulis, double angleFinal = InclinaisonThermique)
+        {
+            await controls.SetAileron(CalculAileron(angleRoulis, angleFinal));
+            await controls.SetElevator(0.05);
+        }
+
+        /// <summary>Remet toutes les gouvernes au neutre.</summary>
+        public static async Task neutre(Icommandes controls)
+        {
+            await controls.SetAileron(0);
+            await controls.SetRudder(0);
+            await controls.SetElevator(0);
         }
     }
 }

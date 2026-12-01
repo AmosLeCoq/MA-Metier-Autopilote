@@ -1,135 +1,91 @@
 ﻿using autopilote;
 using commandes;
-using commandes.Interfaces;
-using MySql.Data.MySqlClient;
 using SimConnect.NET;
-using System.Globalization;
 
 class Program
 {
-    static async Task Main() { await connect(); }
-
-    // Variables d'état
-
-    // Indique si on est en train de faire un cercle
-    static bool doCircle = false;
-
-    // Indique si on s'est déjà éloigné du cap de départ
-    
-
-    static async Task connect()
+    static async Task Main()
     {
-        // Connexion MySQL
-        string connectionString = "Server=localhost;Port=3306;Database=mydb;User Id=root;Password=Pa$$w0rd;";
+        // Configuration (variables d'environnement facultatives)
+        //  AUTOPILOTE_MYSQL : chaîne de connexion MySQL ("" ou "off" pour désactiver)
+        //  AUTOPILOTE_DATA  : dossier des fichiers CSV (par défaut : Bureau/MA-Metier-Autopilote)
+        string? connexion = Environment.GetEnvironmentVariable("AUTOPILOTE_MYSQL") ?? Enregistreur.ConnexionParDefaut;
+        if (connexion.Equals("off", StringComparison.OrdinalIgnoreCase)) connexion = null;
 
-        // Enregistrement CSV
-        string basePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "MA-Metier-Autopilote");
+        string dossier = Environment.GetEnvironmentVariable("AUTOPILOTE_DATA")
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "MA-Metier-Autopilote");
 
-        Directory.CreateDirectory(basePath);
-        string csvPath = Path.Combine(basePath, "FlightData.csv");
-
-        using var sqlConnection = new MySqlConnection(connectionString);
-        sqlConnection.Open();
-        Console.WriteLine("Connexion MySQL réussie");
+        using var enregistreur = new Enregistreur(dossier, connexion);
+        Console.WriteLine($"Enregistrement CSV : {enregistreur.CheminCsv}");
 
         // Connexion SimConnect
         var client = new SimConnectClient();
-        await client.ConnectAsync();
+        try
+        {
+            await client.ConnectAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Impossible de se connecter à Flight Simulator : {ex.Message}");
+            Console.WriteLine("Vérifiez que le simulateur est lancé avant le programme.");
+            return;
+        }
         Console.WriteLine("Connexion à Flight Simulator réussie");
 
+        var controls = new SimConnectControls(client);
+        var pilote = new Pilote(controls);
+        pilote.Info += message => Console.WriteLine($">> {message}");
+
+        Console.WriteLine("Q = quitter | C = cercle gauche | T = thermique auto (on/off)");
+
         bool running = true;
-        Console.WriteLine("Q = quitter | C = cercle gauche");
-
-        using var writer = new StreamWriter(csvPath);
-        writer.WriteLine("Timestamp;Altitude_ft;Airspeed_kts;AccelX;AccelY;AccelZ");
-
-        bool boussoleInfo = true;
-        double boussole_start = 0;
-
         while (running)
         {
             // Gestion clavier
-            if (Console.KeyAvailable)
+            while (Console.KeyAvailable)
             {
-                var key = Console.ReadKey(true);
-
-                if (key.Key == ConsoleKey.Q)
-                    running = false;
-
-                if (key.Key == ConsoleKey.C)
-                    doCircle = true;
+                switch (Console.ReadKey(true).Key)
+                {
+                    case ConsoleKey.Q:
+                        running = false;
+                        break;
+                    case ConsoleKey.C:
+                        pilote.DemanderCercle();
+                        break;
+                    case ConsoleKey.T:
+                        pilote.ThermiqueAuto = !pilote.ThermiqueAuto;
+                        Console.WriteLine($">> Thermique auto : {(pilote.ThermiqueAuto ? "activée" : "désactivée")}");
+                        break;
+                }
             }
+            if (!running) break;
 
             // Données avion
-            double altitude = await client.SimVars.GetAsync<double>("PLANE ALTITUDE", "feet");
-            double airspeed = await client.SimVars.GetAsync<double>("AIRSPEED INDICATED", "knots");
-            double magnetic_compas = await client.SimVars.GetAsync<double>("MAGNETIC COMPASS", "degrees");
-            double roulis = await client.SimVars.GetAsync<double>("PLANE BANK DEGREES", "radians");
+            var etat = new EtatVol(
+                Altitude: await client.SimVars.GetAsync<double>("PLANE ALTITUDE", "feet"),
+                Vitesse:  await client.SimVars.GetAsync<double>("AIRSPEED INDICATED", "knots"),
+                Boussole: await client.SimVars.GetAsync<double>("MAGNETIC COMPASS", "degrees"),
+                Roulis:   await client.SimVars.GetAsync<double>("PLANE BANK DEGREES", "radians"),
+                Vario:    await client.SimVars.GetAsync<double>("VARIOMETER NETTO", "feet per second"));
 
             double ax = await client.SimVars.GetAsync<double>("ACCELERATION BODY X", "feet per second squared");
             double ay = await client.SimVars.GetAsync<double>("ACCELERATION BODY Y", "feet per second squared");
             double az = await client.SimVars.GetAsync<double>("ACCELERATION BODY Z", "feet per second squared");
 
-            // Mémorisation du cap de départ (une seule fois)
-            if (boussoleInfo)
-            {
-                boussole_start = magnetic_compas;
-                boussoleInfo = false;
-            }
+            // Pilotage
+            await pilote.Cycle(etat);
 
-            // Analyse / pilotage
-            await analyse(client, altitude, airspeed, magnetic_compas, roulis, boussole_start);
+            Console.WriteLine($"[{pilote.Mode}] cap {etat.Boussole:F0}°/{pilote.CapConsigne:F0}° " +
+                              $"roulis {etat.Roulis:F2} rad | alt {etat.Altitude:F0} ft | vario {etat.Vario:F1} ft/s");
 
-            // CSV
-            DateTime timestamp = DateTime.Now;
-            writer.WriteLine(
-                $"{timestamp:HH:mm:ss.fff};" +
-                $"{altitude.ToString("F0", CultureInfo.InvariantCulture)};" +
-                $"{airspeed.ToString("F0", CultureInfo.InvariantCulture)};" +
-                $"{ax.ToString("F3", CultureInfo.InvariantCulture)};" +
-                $"{ay.ToString("F3", CultureInfo.InvariantCulture)};" +
-                $"{az.ToString("F3", CultureInfo.InvariantCulture)}"
-            );
-            writer.Flush();
-
-            // SQL
-            string query = @"
-                INSERT INTO Data
-                (`Timestamp`, `Altitude_ft`, `Airspeed_kts`, `AccelX_ft_s2`, `AccelY_ft_s2`, `AccelZ_ft_s2`)
-                VALUES (@ts, @alt, @spd, @ax, @ay, @az)";
-
-            using (var cmd = new MySqlCommand(query, sqlConnection))
-            {
-                cmd.Parameters.AddWithValue("@ts", timestamp);
-                cmd.Parameters.AddWithValue("@alt", (int)altitude);
-                cmd.Parameters.AddWithValue("@spd", (int)airspeed);
-                cmd.Parameters.AddWithValue("@ax", ax);
-                cmd.Parameters.AddWithValue("@ay", ay);
-                cmd.Parameters.AddWithValue("@az", az);
-                cmd.ExecuteNonQuery();
-            }
+            // Enregistrement
+            enregistreur.Ecrire(DateTime.Now, etat, ax, ay, az, pilote.Mode);
 
             await Task.Delay(100);
         }
 
+        // On rend les commandes au neutre avant de quitter
+        await Drive.neutre(controls);
         Console.WriteLine("Enregistrement arrêté.");
-    }
-
-    // Analyse / pilotage
-    public static async Task analyse(SimConnectClient client,double alt,double vitesse,double boussole,double angleRoulis,double boussole_start)
-    {
-        Icommandes controls = new SimConnectControls(client);
-
-        Console.Write(boussole_start + " " + boussole + " " + angleRoulis + "\n");
-
-        // Si on fait un cercle
-        if (doCircle)
-        {
-            doCircle=await Drive.CircleLeft(controls, boussole, boussole_start);
-            return;
-        }
-
-        await Drive.vol_Plat(controls, angleRoulis);
-        await Drive.cap(controls, boussole, boussole_start);
     }
 }

@@ -268,20 +268,7 @@ history/
 *.msp
 # JetBrains Rider
 *.sln.iml
-# Fichiers interne
-commandes/obj/
-*.cs
-*.cache
-*.txt
-*.pdb
-*.targets
-*.props
-*.json
-commandes/obj/*
-*.cs
-*.cache
-*.txt
-*.pdb
-*.targets
-*.props
-*.json
+# Fichiers internes de compilation (bin/ et obj/ de tous les projets)
+**/bin/
+**/obj/
+.vs/
