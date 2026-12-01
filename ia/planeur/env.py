@@ -19,7 +19,11 @@ import numpy as np
 
 from .atmosphere import Atmosphere, ConfigAtmosphere
 from .modeles import CONFIG_PAR_DEFAUT, Planeur, charger_config, charger_planeur, planeur_aleatoire
+from .perception import (CarteThermiques, DetecteurNeuronal, FiltreKalmanThermique, Historique,
+                         vers_repere_avion)
 from .physique import BoucleInterne, EtatPlaneur, integrer
+
+N_OBS_PERCEPTION = 4 + 3 * 3   # détection (présence, devant, gauche, force) + 3 candidats de la carte
 
 
 @dataclass
@@ -42,6 +46,18 @@ class ConfigEnv:
     memoire_vario: int = 12             # nombre d'échantillons de vario mémorisés
     pas_memoire: float = 1.0            # s entre deux échantillons
 
+    # Perception des thermiques donnée à l'IA :
+    #   None        : vario brut seulement
+    #   "kalman"    : filtre de Kalman classique (ArduPilot) + carte d'anticipation
+    #   "neuronal"  : détecteur neuronal (fichier `detecteur`) + carte d'anticipation
+    perception: str | None = None
+    detecteur: str | None = None
+
+    # Journée de vol : plusieurs vols de suite sur le même terrain (mêmes sources de thermiques,
+    # vent proche). La carte d'anticipation garde sa mémoire d'un vol à l'autre, comme un pilote
+    # qui apprend où ça « déclenche » sur son terrain.
+    vols_par_journee: int = 1
+
 
 class EnvPlaneur(gym.Env):
     metadata = {"render_modes": []}
@@ -53,6 +69,17 @@ class EnvPlaneur(gym.Env):
         self._variation = conf.get("variation", {})
         self._types = [charger_planeur(n, chemin_planeurs) for n in self.cfg.planeurs]
         n_obs = 12 + 3 * self.cfg.memoire_vario + 3
+        if self.cfg.perception:
+            n_obs += N_OBS_PERCEPTION
+        self._detecteur = None
+        if self.cfg.perception == "neuronal":
+            if not self.cfg.detecteur:
+                raise ValueError("perception='neuronal' demande le chemin du fichier `detecteur`")
+            self._detecteur = DetecteurNeuronal(self.cfg.detecteur)
+        self.kalman = FiltreKalmanThermique()
+        self.carte = CarteThermiques()
+        self._vol_du_jour = 0
+        self._journee = None     # (sources, vent) de la journée en cours
         self.observation_space = gym.spaces.Box(-10.0, 10.0, shape=(n_obs,), dtype=np.float32)
         self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(2,), dtype=np.float32)
 
@@ -67,10 +94,27 @@ class EnvPlaneur(gym.Env):
         if "planeur" in options:
             base = options["planeur"] if isinstance(options["planeur"], Planeur) else charger_planeur(options["planeur"])
         self.planeur = planeur_aleatoire(base, self._variation, r) if c.varier_planeur else base
+        # Le planeur ne connaît que sa polaire *nominale* (le vrai peut différer : erreurs de mesure)
+        self.historique = Historique(base)
+        self.kalman.reset()
+        self.netto = 0.0
+        self.detection = (0.0, 0.0, 0.0, 0.0)
+        self.candidats = []
+        self._passages = deque(maxlen=40)   # thermiques traversées pendant les 20 dernières secondes
         self.boucle = BoucleInterne(self.planeur)
 
         pente = options.get("pente", r.random() < c.proba_pente)
-        self.atmo = Atmosphere(replace(c.atmosphere, pente=pente), r)
+        nouvelle = (seed is not None or options.get("nouvelle_journee", False) or pente
+                    or self._journee is None or self._vol_du_jour >= c.vols_par_journee)
+        if nouvelle:
+            self.carte.reset()
+            self._vol_du_jour = 0
+            self.atmo = Atmosphere(replace(c.atmosphere, pente=pente), r)
+            self._journee = None if pente else (self.atmo.sources.copy(), self.atmo.vent.copy())
+        else:
+            sources, vent = self._journee
+            self.atmo = Atmosphere(replace(c.atmosphere, pente=False), r, sources=sources.copy(), vent_journee=vent)
+        self._vol_du_jour += 1
 
         sol0 = self.atmo.sol(0.0, 0.0)
         if pente:
@@ -122,6 +166,7 @@ class EnvPlaneur(gym.Env):
         # Vario énergie totale mesuré (moyenne sur la décision + bruit capteur)
         self.vario_mesure = float(np.mean(varios)) + self.np_random.normal(0, c.bruit_vario)
         self._memoriser()
+        self._percevoir()
         self.energie_max = max(self.energie_max, e.energie)
 
         distance = math.hypot(e.x, e.y)
@@ -149,6 +194,58 @@ class EnvPlaneur(gym.Env):
             self._prochain_echantillon = self.t + c.pas_memoire
             if self._meilleure is None or v > self._meilleure[0] or self.t - self._meilleure[3] > 60.0:
                 self._meilleure = (v, self.etat.x, self.etat.y, self.t)
+
+    def _percevoir(self):
+        """Met à jour l'historique, le détecteur et la carte d'anticipation."""
+        e, vent = self.etat, self._vent_estime
+        # Vérité (pour l'entraînement du détecteur) : thermiques réellement touchées
+        echelle, facteur = self.atmo.profil(e.h)
+        touchees = set()
+        for th in self.atmo.thermiques:
+            cx, cy = self.atmo.centre(th, e.h)
+            if th.force(self.t) * facteur >= 0.5 and math.hypot(cx - e.x, cy - e.y) < 1.2 * th.rayon * echelle:
+                touchees.add(id(th))
+        self._passages.append(touchees)
+        self.netto = self.historique.ajouter(self.t, e.x, e.y, self.vario_mesure, e.v, e.inclinaison)
+        netto_moyen = float(np.mean([m[3] for m in list(self.historique.mesures)[-6:]]))
+        self.carte.observer(self.t, e.x, e.y, e.h, netto_moyen, vent)
+        if not self.cfg.perception:
+            return
+        xa, ya = e.x, e.y
+        self.kalman.mettre_a_jour(xa, ya, self.netto)
+        if self._detecteur is not None:
+            p, devant, gauche, w = self._detecteur(self.entrees_detecteur())[0]
+        else:
+            p, dx, dy, w = self.kalman.estimation(xa, ya)
+            devant, gauche = vers_repere_avion(dx, dy, e.cap)
+        self.detection = (float(p), float(devant), float(gauche), float(w))
+        self.candidats = self.carte.candidats(e.x, e.y, e.h, vent)
+
+    def entrees_detecteur(self) -> np.ndarray:
+        e = self.etat
+        return self.historique.entrees_detecteur(self.t, e.x, e.y, e.cap, e.v, e.inclinaison)
+
+    def verite_thermique(self) -> np.ndarray:
+        """Cible d'apprentissage du détecteur : (présence, devant, gauche, force) de la thermique
+        utilisable la plus proche *parmi celles que le planeur a traversées depuis 20 s*
+        (les autres sont indétectables avec un simple vario)."""
+        e = self.etat
+        vues = set().union(*self._passages) if self._passages else set()
+        _, facteur = self.atmo.profil(e.h)
+        meilleure = None
+        for th in self.atmo.thermiques:
+            if id(th) not in vues:
+                continue
+            w = th.force(self.t) * facteur
+            cx, cy = self.atmo.centre(th, e.h)
+            d = math.hypot(cx - e.x, cy - e.y)
+            if w >= 0.5 and (meilleure is None or d < meilleure[2]):
+                meilleure = (cx, cy, w, d)
+        if meilleure is None:
+            return np.zeros(4, dtype=np.float32)
+        cx, cy, w, _ = meilleure
+        devant, gauche = vers_repere_avion(cx - e.x, cy - e.y, e.cap)
+        return np.array([1.0, devant, gauche, w], dtype=np.float32)
 
     def _vers_repere_avion(self, dx: float, dy: float) -> tuple[float, float]:
         """Vecteur monde -> (devant, gauche) dans le repère de l'avion."""
@@ -208,6 +305,16 @@ class EnvPlaneur(gym.Env):
             obs += [d / 100.0, g / 100.0, self._meilleure[0] / 2.0]
         else:
             obs += [0.0, 0.0, 0.0]
+        if c.perception:
+            p, devant, gauche, w = self.detection
+            obs += [p, devant / 100.0, gauche / 100.0, w / 2.0]
+            for i in range(3):
+                if i < len(self.candidats):
+                    cx, cy, score = self.candidats[i]
+                    d, g = self._vers_repere_avion(cx - e.x, cy - e.y)
+                    obs += [d / 500.0, g / 500.0, min(score, 5.0)]
+                else:
+                    obs += [0.0, 0.0, 0.0]
         return np.clip(np.array(obs, dtype=np.float32), -10.0, 10.0)
 
     def _info(self, pose=False, perdu=False) -> dict:
@@ -219,4 +326,5 @@ class EnvPlaneur(gym.Env):
             "perdu": perdu,
             "pente": self.atmo.config.pente,
             "planeur": self.planeur.nom,
+            "vol_du_jour": self._vol_du_jour,
         }

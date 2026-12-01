@@ -1,5 +1,10 @@
 """Modèle d'atmosphère : vent, thermiques, ascendance de pente (vol « dynamique ») et turbulence.
 
+Thermiques : colonnes ancrées à leur point de naissance (souvent une « source » fixe : champ,
+parking, village), penchées par le vent. À la hauteur h, le centre est décalé sous le vent de
+vent × h / vitesse_de_montée. C'est le bon modèle aux hauteurs du vol RC (< 400-500 m) ;
+plus haut, les thermiques se détachent en bulles qui dérivent.
+
 Repère : x vers l'Est, y vers le Nord, h vers le haut (mètres). Origine = point de départ (le pilote).
 """
 from __future__ import annotations
@@ -27,6 +32,14 @@ class ConfigAtmosphere:
     plafond_min: float = 600.0         # m, hauteur de la couche convective
     plafond_max: float = 1200.0
     descendance_generale: float = 0.25 # m/s, descendance de l'air entre les thermiques
+
+    # Sources de thermiques (champs, routes, villages... qui chauffent plus que le reste) :
+    # la plupart des thermiques naissent toujours aux mêmes endroits, puis dérivent avec le vent.
+    # C'est ce qui permet de les anticiper.
+    nb_sources_min: int = 3
+    nb_sources_max: int = 8
+    part_sources: float = 0.75         # part des thermiques qui naissent sur une source
+    dispersion_source: float = 30.0    # m, écart entre le point de naissance et la source
 
     # Pente (relief en forme de crête Nord-Sud, vent d'Est qui frappe sa face Est)
     pente: bool = False
@@ -70,6 +83,8 @@ class Atmosphere:
     t: float = field(init=False, default=0.0)
     _turb: float = field(init=False, default=0.0)
     pente_hauteur: float = field(init=False, default=0.0)
+    sources: np.ndarray | None = None              # (n, 3) : x, y, poids relatif (None = tirées au hasard)
+    vent_journee: np.ndarray | None = None         # vent imposé (même journée que le vol précédent)
 
     def __post_init__(self):
         c = self.config
@@ -85,8 +100,16 @@ class Atmosphere:
             vitesse = r.uniform(c.vent_min, c.vent_max)
             direction = r.uniform(0, 2 * np.pi)
         self.vent = vitesse * np.array([np.cos(direction), np.sin(direction)])
+        if self.vent_journee is not None:
+            # Même journée : le vent tourne et varie un peu d'un vol à l'autre
+            self.vent = np.asarray(self.vent_journee, dtype=float) + r.normal(0, 0.5, 2)
+        demi = c.zone_thermiques / 2
+        if self.sources is None:
+            n = r.integers(c.nb_sources_min, c.nb_sources_max + 1)
+            self.sources = np.column_stack([r.uniform(-demi, demi, n), r.uniform(-demi, demi, n),
+                                            r.uniform(0.3, 1.0, n)])
         self.thermiques = []
-        # Population initiale à l'équilibre (âges au hasard)
+        # Population initiale à l'équilibre (âges au hasard, déjà dérivées avec le vent)
         for _ in range(r.poisson(self._nombre_moyen())):
             th = self._nouvelle_thermique(0.0)
             th.naissance -= r.uniform(0, th.duree)
@@ -100,9 +123,14 @@ class Atmosphere:
     def _nouvelle_thermique(self, t: float) -> Thermique:
         c, r = self.config, self.rng
         demi = c.zone_thermiques / 2
+        if len(self.sources) and r.random() < c.part_sources:
+            sx, sy, _ = self.sources[r.choice(len(self.sources), p=self.sources[:, 2] / self.sources[:, 2].sum())]
+            x, y = sx + r.normal(0, c.dispersion_source), sy + r.normal(0, c.dispersion_source)
+        else:
+            x, y = r.uniform(-demi, demi), r.uniform(-demi, demi)
         return Thermique(
-            x=r.uniform(-demi, demi),
-            y=r.uniform(-demi, demi),
+            x=x,
+            y=y,
             w_coeur=r.uniform(c.w_min, c.w_max),
             rayon=r.uniform(c.rayon_min, c.rayon_max),
             naissance=t,
@@ -110,12 +138,9 @@ class Atmosphere:
         )
 
     def avancer(self, dt: float) -> None:
-        """Fait évoluer l'atmosphère : dérive des thermiques avec le vent, naissances, morts, turbulence."""
+        """Fait évoluer l'atmosphère : naissances, morts des thermiques, turbulence."""
         self.t += dt
         c = self.config
-        for th in self.thermiques:
-            th.x += self.vent[0] * dt
-            th.y += self.vent[1] * dt
         self.thermiques = [th for th in self.thermiques if self.t - th.naissance < th.duree]
         # Taux de naissance qui maintient le nombre moyen de thermiques
         duree_moy = (c.duree_min + c.duree_max) / 2
@@ -125,16 +150,42 @@ class Atmosphere:
         a = dt / c.turbulence_temps
         self._turb += -a * self._turb + c.turbulence * np.sqrt(2 * a) * self.rng.standard_normal()
 
+    def profil(self, h: float) -> tuple[float, float]:
+        """(échelle du rayon, facteur de force) à la hauteur h :
+        le rayon grandit avec la hauteur, la force diminue près du sol et sous le plafond."""
+        if h >= self.plafond:
+            return 1.0, 0.0
+        z = max(h, 1.0) / self.plafond
+        return max(z ** (1 / 3), 0.4), min(1.0, z / 0.1) * (1.0 - z ** 4)
+
+    def centre(self, th: Thermique, h: float) -> tuple[float, float]:
+        """Centre de la colonne à la hauteur h : décalé sous le vent (l'air a mis h / w secondes à monter)."""
+        decalage = max(h, 0.0) / max(th.w_coeur, 1.0)
+        return th.x + self.vent[0] * decalage, th.y + self.vent[1] * decalage
+
+    def thermique_la_plus_proche(self, x: float, y: float, h: float, portee: float = 250.0):
+        """Vérité du simulateur (pour entraîner le détecteur) : (thermique, force effective, distance)
+        de la thermique utilisable (> 0.5 m/s à cette hauteur) la plus proche, ou None."""
+        _, facteur = self.profil(h)
+        meilleure = None
+        for th in self.thermiques:
+            w = th.force(self.t) * facteur
+            if w < 0.5:
+                continue
+            cx, cy = self.centre(th, h)
+            d = float(np.hypot(x - cx, y - cy))
+            if d < portee and (meilleure is None or d < meilleure[2]):
+                meilleure = (th, w, d)
+        return meilleure
+
     def w_thermiques(self, x: float, y: float, h: float) -> float:
         if not self.thermiques or h >= self.plafond:
             return 0.0
-        z = max(h, 1.0) / self.plafond
-        # Le rayon grandit avec la hauteur, la force diminue près du sol et sous le plafond
-        echelle_rayon = max(z ** (1 / 3), 0.4)
-        profil_vertical = min(1.0, z / 0.1) * (1.0 - z ** 4)
+        echelle_rayon, profil_vertical = self.profil(h)
         w = 0.0
         for th in self.thermiques:
-            ratio2 = ((x - th.x) ** 2 + (y - th.y) ** 2) / (th.rayon * echelle_rayon) ** 2
+            cx, cy = self.centre(th, h)
+            ratio2 = ((x - cx) ** 2 + (y - cy) ** 2) / (th.rayon * echelle_rayon) ** 2
             if ratio2 > 9.0:
                 continue
             # Profil en « chapeau mexicain » : ascendance au cœur, couronne descendante autour

@@ -31,6 +31,21 @@ def config_atmosphere(args) -> ConfigAtmosphere:
         reglages["w_max"] = args.w_max
     return ConfigAtmosphere(**reglages)
 
+
+def ajouter_options_perception(ap):
+    ap.add_argument("--perception", choices=["kalman", "neuronal"],
+                    help="donne à l'IA un détecteur de thermiques et la carte d'anticipation")
+    ap.add_argument("--detecteur", default=str(DOSSIER / "detecteur.npz"),
+                    help="fichier du détecteur neuronal (entrainer_detecteur.py)")
+    ap.add_argument("--vols-par-journee", type=int, default=1,
+                    help="vols consécutifs sur le même terrain (la carte garde sa mémoire)")
+
+
+def config_perception(args) -> dict:
+    return {"perception": args.perception,
+            "detecteur": args.detecteur if args.perception == "neuronal" else None,
+            "vols_par_journee": args.vols_par_journee}
+
 DOSSIER = Path(__file__).resolve().parent / "modeles"
 
 
@@ -69,13 +84,14 @@ def main():
     ap.add_argument("--graine", type=int, default=0)
     ap.add_argument("--densite-thermiques", type=float, help="thermiques par km² (défaut : 3)")
     ap.add_argument("--w-max", type=float, help="force max des thermiques en m/s (défaut : 3.5)")
+    ajouter_options_perception(ap)
     args = ap.parse_args()
 
     # Le réseau est petit : un seul fil de calcul suffit et laisse les cœurs aux simulations
     torch.set_num_threads(1)
 
     config = ConfigEnv(planeurs=tuple(args.planeurs), proba_pente=args.proba_pente,
-                       atmosphere=config_atmosphere(args))
+                       atmosphere=config_atmosphere(args), **config_perception(args))
     envs = make_vec_env(EnvPlaneur, n_envs=args.envs, seed=args.graine,
                         env_kwargs={"config": config}, vec_env_cls=SubprocVecEnv)
 

@@ -121,7 +121,7 @@ def test_pilote_thermique_meilleur_que_ligne_droite():
     duree = {}
     for Pilote in (PiloteLigneDroite, PiloteThermique):
         pilote, total = Pilote(env), 0.0
-        for g in range(12):
+        for g in range(30):
             env.reset(seed=g)
             pilote.reset()
             fini = False

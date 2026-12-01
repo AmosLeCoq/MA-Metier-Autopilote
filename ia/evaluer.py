@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from entrainer import config_atmosphere
+from entrainer import ajouter_options_perception, config_atmosphere, config_perception
 from planeur.env import ConfigEnv, EnvPlaneur
 from planeur.heuristique import PiloteLigneDroite, PiloteThermique
 
@@ -28,7 +28,8 @@ class PiloteIA:
         return action
 
 
-def voler(env: EnvPlaneur, pilote, graine: int, pente: bool, planeur: str | None, trace=False):
+def voler(env: EnvPlaneur, pilote, graine: int | None, pente: bool, planeur: str | None, trace=False):
+    """Un vol. graine=None : vol suivant de la même journée (mêmes sources, carte conservée)."""
     options = {"pente": pente}
     if planeur:
         options["planeur"] = planeur
@@ -56,9 +57,10 @@ def main():
     ap.add_argument("--trace", type=Path, help="image PNG d'un vol en plaine de chaque pilote")
     ap.add_argument("--densite-thermiques", type=float, help="thermiques par km² (défaut : 3)")
     ap.add_argument("--w-max", type=float, help="force max des thermiques en m/s (défaut : 3.5)")
+    ajouter_options_perception(ap)
     args = ap.parse_args()
 
-    env = EnvPlaneur(ConfigEnv(atmosphere=config_atmosphere(args)))
+    env = EnvPlaneur(ConfigEnv(atmosphere=config_atmosphere(args), **config_perception(args)))
     pilotes = {"Ligne droite": PiloteLigneDroite(env), "Thermique (classique)": PiloteThermique(env)}
     if args.modele:
         pilotes["IA"] = PiloteIA(args.modele)
@@ -67,7 +69,10 @@ def main():
     print(f"{'Pilote':<24}{'Terrain':<9}{'moyenne':>9}{'médiane':>9}{'20 min':>8}{'perdu':>7}")
     for nom, pilote in pilotes.items():
         for pente in (False, True):
-            infos = [voler(env, pilote, g, pente, args.planeur)[0] for g in graines]
+            # En journée, seule la première graine de chaque journée crée un nouveau terrain
+            n_jour = 1 if pente else args.vols_par_journee
+            infos = [voler(env, pilote, g if (g - graines[0]) % n_jour == 0 else None, pente, args.planeur)[0]
+                     for g in graines]
             d = np.array([i["temps_vol"] for i in infos])
             perdus = np.mean([i["perdu"] for i in infos]) * 100
             print(f"{nom:<24}{'pente' if pente else 'plaine':<9}{d.mean():8.0f}s{np.median(d):8.0f}s"
