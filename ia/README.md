@@ -87,9 +87,33 @@ tensorboard --logdir modeles/tensorboard     # courbes d'apprentissage
 - Pas de **dynamic soaring** (vol en cisaillement de vent à très haute vitesse derrière une
   crête) : il demande un modèle 3D complet et reste une étape ultérieure.
 
+## Résultats actuels (100 vols de test, jamais vus à l'entraînement)
+
+Durée moyenne de vol (20 min = maximum simulé) :
+
+| Pilote | Plaine (thermiques) | Pente |
+|---|---|---|
+| Ligne droite | 251 s | 278 s (12 % à 20 min) |
+| Thermique classique | 304 s | 1200 s (100 %) |
+| IA étape 1 (6 M pas) | 269 s | 1068 s (83 %) |
+| IA étape 2 (+3 M pas, thermiques fréquentes) | 266 s | 1133 s (88 %) |
+
+- ✅ **Vol de pente : appris** par l'IA seule (sans qu'on lui explique), près du pilote classique.
+- ❌ **Thermiques : pas encore appris.** L'IA tourne en rond près du pilote au lieu de chercher.
+  Les thermiques utiles sont rares sur un vol (≈ 6 vols sur 20 en croisent une), la récompense
+  arrive donc rarement : c'est le cas difficile classique de l'apprentissage par renforcement.
+
+Pistes, de la plus sûre à la plus ambitieuse :
+1. **Hybride** : garder le centrage classique (qui marche) et laisser l'IA décider *où chercher*
+   et *quand quitter* une thermique.
+2. Récompense intermédiaire pour l'exploration (bonus quand le vario monte), départ de
+   certains vols *dans* une thermique pour qu'elle apprenne d'abord à les exploiter.
+3. Réseau à mémoire (LSTM) et entraînement plus long (50 M+ pas, sur une machine avec plus de cœurs).
+
 ## Feuille de route
 
 1. ✅ Simulateur, environnement, pilotes de référence, entraînement PPO.
+1. ⬜ Faire apprendre les thermiques (pistes ci-dessus).
 2. ⬜ Mesurer le vrai planeur (masse, surface, si possible polaire en vol) et mettre à jour le YAML.
 3. ⬜ Brancher l'IA dans l'autopilote C# (`Microsoft.ML.OnnxRuntime`) comme nouveau mode
    et comparer avec Flight Simulator (planeur de MSFS).
