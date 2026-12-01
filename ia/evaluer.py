@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from entrainer import config_atmosphere
 from planeur.env import ConfigEnv, EnvPlaneur
 from planeur.heuristique import PiloteLigneDroite, PiloteThermique
 
@@ -33,14 +34,18 @@ def voler(env: EnvPlaneur, pilote, graine: int, pente: bool, planeur: str | None
         options["planeur"] = planeur
     obs, info = env.reset(seed=graine, options=options)
     pilote.reset()
-    points = []
+    points, thermiques = [], []
     fini = False
     while not fini:
         obs, _, te, tr, info = env.step(pilote(obs))
         fini = te or tr
         if trace:
             points.append((env.etat.x, env.etat.y, env.etat.h, env.vario_mesure))
-    return info, np.array(points)
+            if len(points) % 20 == 1:   # positions des thermiques pendant le vol (elles dérivent)
+                for th in env.atmo.thermiques:
+                    if th.force(env.t) > 0.3:
+                        thermiques.append((th.x, th.y, th.rayon))
+    return info, np.array(points), thermiques
 
 
 def main():
@@ -49,9 +54,11 @@ def main():
     ap.add_argument("--vols", type=int, default=50)
     ap.add_argument("--planeur", help="f5j, flamingo_2006... (par défaut : au hasard)")
     ap.add_argument("--trace", type=Path, help="image PNG d'un vol en plaine de chaque pilote")
+    ap.add_argument("--densite-thermiques", type=float, help="thermiques par km² (défaut : 3)")
+    ap.add_argument("--w-max", type=float, help="force max des thermiques en m/s (défaut : 3.5)")
     args = ap.parse_args()
 
-    env = EnvPlaneur(ConfigEnv())
+    env = EnvPlaneur(ConfigEnv(atmosphere=config_atmosphere(args)))
     pilotes = {"Ligne droite": PiloteLigneDroite(env), "Thermique (classique)": PiloteThermique(env)}
     if args.modele:
         pilotes["IA"] = PiloteIA(args.modele)
@@ -72,9 +79,9 @@ def main():
         import matplotlib.pyplot as plt
         fig, axes = plt.subplots(1, len(pilotes), figsize=(6 * len(pilotes), 5.5))
         for ax, (nom, pilote) in zip(np.atleast_1d(axes), pilotes.items()):
-            info, pts = voler(env, pilote, graines[0], False, args.planeur, trace=True)
-            for th in env.atmo.thermiques:
-                ax.add_patch(plt.Circle((th.x, th.y), th.rayon, color="orange", alpha=0.25))
+            info, pts, thermiques = voler(env, pilote, graines[0], False, args.planeur, trace=True)
+            for x, y, rayon in thermiques:
+                ax.add_patch(plt.Circle((x, y), rayon, color="orange", alpha=0.04, lw=0))
             sc = ax.scatter(pts[:, 0], pts[:, 1], c=pts[:, 2], s=2, cmap="viridis")
             ax.plot(0, 0, "r^", label="pilote")
             ax.set_title(f"{nom} : {info['temps_vol']:.0f} s")

@@ -18,7 +18,18 @@ from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import SubprocVecEnv
 
+from planeur.atmosphere import ConfigAtmosphere
 from planeur.env import ConfigEnv, EnvPlaneur
+
+
+def config_atmosphere(args) -> ConfigAtmosphere:
+    """Météo réglable en ligne de commande (pour un apprentissage progressif)."""
+    reglages = {}
+    if args.densite_thermiques is not None:
+        reglages["densite_thermiques"] = args.densite_thermiques
+    if args.w_max is not None:
+        reglages["w_max"] = args.w_max
+    return ConfigAtmosphere(**reglages)
 
 DOSSIER = Path(__file__).resolve().parent / "modeles"
 
@@ -56,12 +67,15 @@ def main():
     ap.add_argument("--reprendre", type=Path, help="modèle .zip à continuer d'entraîner")
     ap.add_argument("--sortie", type=Path, default=DOSSIER / "ia_planeur.zip")
     ap.add_argument("--graine", type=int, default=0)
+    ap.add_argument("--densite-thermiques", type=float, help="thermiques par km² (défaut : 3)")
+    ap.add_argument("--w-max", type=float, help="force max des thermiques en m/s (défaut : 3.5)")
     args = ap.parse_args()
 
     # Le réseau est petit : un seul fil de calcul suffit et laisse les cœurs aux simulations
     torch.set_num_threads(1)
 
-    config = ConfigEnv(planeurs=tuple(args.planeurs), proba_pente=args.proba_pente)
+    config = ConfigEnv(planeurs=tuple(args.planeurs), proba_pente=args.proba_pente,
+                       atmosphere=config_atmosphere(args))
     envs = make_vec_env(EnvPlaneur, n_envs=args.envs, seed=args.graine,
                         env_kwargs={"config": config}, vec_env_cls=SubprocVecEnv)
 
