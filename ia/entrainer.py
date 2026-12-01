@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
 from stable_baselines3.common.env_util import make_vec_env
@@ -56,6 +57,9 @@ def main():
     ap.add_argument("--sortie", type=Path, default=DOSSIER / "ia_planeur.zip")
     ap.add_argument("--graine", type=int, default=0)
     args = ap.parse_args()
+
+    # Le réseau est petit : un seul fil de calcul suffit et laisse les cœurs aux simulations
+    torch.set_num_threads(1)
 
     config = ConfigEnv(planeurs=tuple(args.planeurs), proba_pente=args.proba_pente)
     envs = make_vec_env(EnvPlaneur, n_envs=args.envs, seed=args.graine,
