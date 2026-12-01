@@ -95,3 +95,22 @@ def test_journee_garde_sources_et_carte():
     env.reset()                              # vol 4 = nouvelle journée
     assert not np.array_equal(env.atmo.sources, sources) or env.carte.sources[10, 10] == 0.0
     assert env.carte.sources[10, 10] == 0.0
+
+
+def test_sources_connues_aident_le_chercheur():
+    from planeur.heuristique import PiloteChercheur, PiloteThermique
+    duree = {}
+    for nom, Pilote, cfg in (("classique", PiloteThermique, {}),
+                             ("chercheur", PiloteChercheur, {"sources_connues": True})):
+        env = EnvPlaneur(ConfigEnv(proba_pente=0.0, **cfg))
+        pilote, total = Pilote(env), 0.0
+        for g in range(20):
+            env.reset(seed=g)
+            pilote.reset()
+            fini = False
+            while not fini:
+                _, _, te, tr, info = env.step(pilote(None))
+                fini = te or tr
+            total += info["temps_vol"]
+        duree[nom] = total
+    assert duree["chercheur"] > duree["classique"]

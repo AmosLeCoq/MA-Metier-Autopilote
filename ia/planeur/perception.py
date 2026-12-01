@@ -199,10 +199,19 @@ class CarteThermiques:
                 self.sources[ci, cj] += (netto_moyen - 0.5) * v / total * 3.0
             self._dernier_vote = t
         elif netto_moyen < 0.0:
-            # Pas d'ascendance ici : une source juste au vent est un peu moins probable
-            i, j, ok = self._indice(x, y)
+            # Pas d'ascendance ici : la source qui aurait produit une colonne à cet endroit
+            # (au vent, selon la hauteur) est un peu moins probable
+            decalage = max(h, 0.0) / self.W_TYPIQUE
+            i, j, ok = self._indice(x - vent[0] * decalage, y - vent[1] * decalage)
             if ok:
                 self.sources[i, j] *= 0.98
+
+    def ajouter_a_priori(self, x, y, poids: float = 1.0):
+        """Source connue avant le vol (champ moissonné, parking, village repéré sur une carte
+        ou une photo satellite) : la carte part avec ces sources, puis le vol les confirme ou non."""
+        i, j, ok = self._indice(x, y)
+        if ok:
+            self.sources[i, j] += poids
 
     def candidats(self, x, y, h, vent, k: int = 3, portee: float = 800.0):
         """Les k points les plus prometteurs (position sol, score) à la hauteur de l'avion."""

@@ -12,7 +12,7 @@ import numpy as np
 
 from entrainer import ajouter_options_perception, config_atmosphere, config_perception
 from planeur.env import ConfigEnv, EnvPlaneur
-from planeur.heuristique import PiloteLigneDroite, PiloteThermique
+from planeur.heuristique import PiloteChercheur, PiloteLigneDroite, PiloteThermique
 
 
 class PiloteIA:
@@ -42,10 +42,11 @@ def voler(env: EnvPlaneur, pilote, graine: int | None, pente: bool, planeur: str
         fini = te or tr
         if trace:
             points.append((env.etat.x, env.etat.y, env.etat.h, env.vario_mesure))
-            if len(points) % 20 == 1:   # positions des thermiques pendant le vol (elles dérivent)
+            if len(points) % 20 == 1:   # centre des colonnes actives à la hauteur de l'avion
                 for th in env.atmo.thermiques:
                     if th.force(env.t) > 0.3:
-                        thermiques.append((th.x, th.y, th.rayon))
+                        cx, cy = env.atmo.centre(th, env.etat.h)
+                        thermiques.append((cx, cy, th.rayon))
     return info, np.array(points), thermiques
 
 
@@ -61,7 +62,8 @@ def main():
     args = ap.parse_args()
 
     env = EnvPlaneur(ConfigEnv(atmosphere=config_atmosphere(args), **config_perception(args)))
-    pilotes = {"Ligne droite": PiloteLigneDroite(env), "Thermique (classique)": PiloteThermique(env)}
+    pilotes = {"Ligne droite": PiloteLigneDroite(env), "Thermique (classique)": PiloteThermique(env),
+               "Chercheur (carte)": PiloteChercheur(env)}
     if args.modele:
         pilotes["IA"] = PiloteIA(args.modele)
 

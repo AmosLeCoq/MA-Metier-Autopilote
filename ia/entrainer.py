@@ -39,12 +39,15 @@ def ajouter_options_perception(ap):
                     help="fichier du détecteur neuronal (entrainer_detecteur.py)")
     ap.add_argument("--vols-par-journee", type=int, default=1,
                     help="vols consécutifs sur le même terrain (la carte garde sa mémoire)")
+    ap.add_argument("--sources-connues", action="store_true",
+                    help="la carte part des sources de thermiques repérées avant le vol (imprécises, avec leurres)")
 
 
 def config_perception(args) -> dict:
     return {"perception": args.perception,
             "detecteur": args.detecteur if args.perception == "neuronal" else None,
-            "vols_par_journee": args.vols_par_journee}
+            "vols_par_journee": args.vols_par_journee,
+            "sources_connues": args.sources_connues}
 
 DOSSIER = Path(__file__).resolve().parent / "modeles"
 

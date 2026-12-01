@@ -58,6 +58,12 @@ class ConfigEnv:
     # qui apprend où ça « déclenche » sur son terrain.
     vols_par_journee: int = 1
 
+    # Sources de thermiques connues avant le vol (repérées sur une carte / photo satellite) :
+    # positions imprécises (écart type `bruit_sources` m) et quelques fausses pistes (`leurres`).
+    sources_connues: bool = False
+    bruit_sources: float = 50.0
+    leurres: int = 3
+
 
 class EnvPlaneur(gym.Env):
     metadata = {"render_modes": []}
@@ -111,6 +117,8 @@ class EnvPlaneur(gym.Env):
             self._vol_du_jour = 0
             self.atmo = Atmosphere(replace(c.atmosphere, pente=pente), r)
             self._journee = None if pente else (self.atmo.sources.copy(), self.atmo.vent.copy())
+            if c.sources_connues and not pente:
+                self._sources_a_priori(r)
         else:
             sources, vent = self._journee
             self.atmo = Atmosphere(replace(c.atmosphere, pente=False), r, sources=sources.copy(), vent_journee=vent)
@@ -184,6 +192,15 @@ class EnvPlaneur(gym.Env):
         return self._observation(), float(recompense), terminated, truncated, self._info(pose=pose, perdu=perdu)
 
     # ------------------------------------------------------------------ capteurs
+    def _sources_a_priori(self, r):
+        src = self.atmo.sources
+        demi = self.atmo.config.zone_thermiques / 2
+        for x, y, poids in src:
+            self.carte.ajouter_a_priori(x + r.normal(0, self.cfg.bruit_sources),
+                                        y + r.normal(0, self.cfg.bruit_sources), 0.5 + 0.5 * poids)
+        for _ in range(self.cfg.leurres):
+            self.carte.ajouter_a_priori(r.uniform(-demi, demi), r.uniform(-demi, demi), r.uniform(0.6, 1.0))
+
     def _memoriser(self):
         c = self.cfg
         self._acc_vario.append(self.vario_mesure)

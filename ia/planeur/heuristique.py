@@ -3,6 +3,8 @@
 - PiloteLigneDroite : plane à la finesse max et revient vers le pilote quand il s'éloigne.
 - PiloteThermique   : idem, mais spirale dès que le vario monte (centrage simple de Reichmann)
                       et fait des allers-retours devant la crête en vol de pente.
+- PiloteChercheur   : PiloteThermique qui, au lieu d'errer, va chercher les ascendances là où la
+                      carte d'anticipation les prévoit (sources apprises ou connues à l'avance).
 Ils utilisent les mêmes capteurs que l'IA et produisent les mêmes actions [-1, 1].
 """
 from __future__ import annotations
@@ -113,4 +115,37 @@ class PiloteThermique(PiloteLigneDroite):
         ecart = c["x"] - (crete + 40.0)
         route += self.sens_pente * float(np.clip(ecart / 60.0, -0.8, 0.8))  # vers l'Ouest si trop à l'Est
         v = self._vitesse_croisiere()
+        return self._action(self._vers(self._cap_pour_route(route, v)), v)
+
+
+class PiloteChercheur(PiloteThermique):
+    """Cherche les thermiques là où la carte les prévoit (colonne au-dessus d'une source probable,
+    penchée par le vent). Un point visité sans succès est laissé de côté pendant 2 minutes."""
+
+    TABOU = 120.0      # s
+    ARRIVEE = 40.0     # m
+
+    def reset(self):
+        super().reset()
+        self.visites = []   # (x, y, jusqu'à t)
+
+    def _croisiere(self) -> np.ndarray:
+        env, c = self.env, self.env.capteurs
+        t = env.t
+        self.visites = [v for v in self.visites if v[2] > t]
+        cibles = env.carte.candidats(c["x"], c["y"], c["altitude"], c["vent"], k=6, portee=900.0)
+        cible = None
+        for px, py, _ in cibles:
+            if math.hypot(px, py) > 0.85 * env.cfg.rayon_vol:
+                continue
+            if any(math.hypot(px - vx, py - vy) < 80.0 for vx, vy, _ in self.visites):
+                continue
+            cible = (px, py)
+            break
+        if cible is None:
+            return super()._croisiere()
+        if math.hypot(cible[0] - c["x"], cible[1] - c["y"]) < self.ARRIVEE:
+            self.visites.append((cible[0], cible[1], t + self.TABOU))
+        v = self._vitesse_croisiere()
+        route = math.atan2(cible[1] - c["y"], cible[0] - c["x"])
         return self._action(self._vers(self._cap_pour_route(route, v)), v)
