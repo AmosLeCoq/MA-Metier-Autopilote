@@ -1,0 +1,43 @@
+# Caractéristiques des planeurs simulés.
+#
+# Seules les grandeurs physiques sont nécessaires : la polaire est calculée à partir
+# de la surface, de la masse et de la traînée (CD = cd0 + CL² / (pi * e * allongement)).
+#
+# !! Les valeurs ci-dessous sont des ESTIMATIONS typiques. Remplacez-les par les
+# !! mesures de votre modèle (pesée, envergure, surface) : c'est ce qui rend la
+# !! simulation proche du vrai planeur.
+
+f5j:
+  description: "Planeur F5J typique (motoplaneur de durée, moteur coupé après la montée)"
+  envergure: 3.8          # m
+  surface: 0.70           # m² (aile)
+  masse: 1.40             # kg en ordre de vol
+  cd0: 0.025              # traînée parasite rapportée à la surface alaire
+  oswald: 0.90            # facteur d'efficacité d'envergure
+  cl_max: 1.15            # portance max avant décrochage
+  v_max: 25.0             # m/s (vitesse max autorisée par l'autopilote)
+  taux_roulis_max: 60.0   # °/s
+  inclinaison_max: 45.0   # °
+
+flamingo_2006:
+  description: "Flamingo 2006 — VALEURS ESTIMÉES, à remplacer par les mesures du modèle"
+  envergure: 3.0
+  surface: 0.62
+  masse: 1.60
+  cd0: 0.030
+  oswald: 0.85
+  cl_max: 1.10
+  v_max: 25.0
+  taux_roulis_max: 50.0
+  inclinaison_max: 45.0
+
+# Plages de variation utilisées pendant l'entraînement (« domain randomization ») :
+# l'IA est entraînée sur des planeurs tirés au hasard autour du modèle choisi,
+# pour qu'elle reste efficace malgré les erreurs de mesure et sur d'autres planeurs.
+variation:
+  masse: 0.20      # ±20 %
+  surface: 0.10
+  cd0: 0.25
+  oswald: 0.05
+  cl_max: 0.08
+  taux_roulis_max: 0.25
