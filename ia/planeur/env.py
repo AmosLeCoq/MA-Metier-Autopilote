@@ -60,6 +60,9 @@ class ConfigEnv:
 
     # Sources de thermiques connues avant le vol (repérées sur une carte / photo satellite) :
     # positions imprécises (écart type `bruit_sources` m) et quelques fausses pistes (`leurres`).
+    # Pénalité sur les changements brusques d'inclinaison (évite le va-et-vient en roulis,
+    # mauvais pour la finesse, fatigant pour les servos et peu « pilote » à regarder)
+    penalite_roulis: float = 0.0
     sources_connues: bool = False
     bruit_sources: float = 50.0
     leurres: int = 3
@@ -145,11 +148,14 @@ class EnvPlaneur(gym.Env):
         self._meilleure = None   # (vario, x, y, t) meilleure ascendance des 60 dernières secondes
         self._vent_estime = self.atmo.vent + r.normal(0, c.bruit_vent, 2)
         self.energie_max = self.etat.energie
+        self._action_prec = 0.0
         return self._observation(), self._info()
 
     def step(self, action):
         c = self.cfg
         a = np.clip(np.asarray(action, dtype=np.float64), -1.0, 1.0)
+        delta_incl = abs(float(a[0]) - self._action_prec)
+        self._action_prec = float(a[0])
         phi_cmd = float(a[0]) * math.radians(self.planeur.inclinaison_max)
         v_min = self.boucle.v_min(phi_cmd)
         v_cmd = v_min + (float(a[1]) + 1.0) / 2.0 * (self.planeur.v_max - v_min)
@@ -178,7 +184,7 @@ class EnvPlaneur(gym.Env):
         self.energie_max = max(self.energie_max, e.energie)
 
         distance = math.hypot(e.x, e.y)
-        recompense = 0.1 * (e.energie - energie_avant) + 0.02
+        recompense = 0.1 * (e.energie - energie_avant) + 0.02 - c.penalite_roulis * delta_incl
         if distance > c.rayon_vol:
             recompense -= 0.02 * (distance - c.rayon_vol) / 100.0
         if e.h > c.altitude_max:

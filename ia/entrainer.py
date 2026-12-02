@@ -59,8 +59,14 @@ class SuiviVols(BaseCallback):
         super().__init__()
         self.tous_les = tous_les
         self.durees: list[float] = []
-        self._prochain = tous_les
+        self._prochain = None
         self._debut = time.time()
+        self._depart = 0
+
+    def _on_training_start(self) -> None:
+        # En reprise d'entraînement, le compteur de pas ne repart pas de zéro
+        self._depart = self.num_timesteps
+        self._prochain = self.num_timesteps + self.tous_les
 
     def _on_step(self) -> bool:
         for info, fini in zip(self.locals["infos"], self.locals["dones"]):
@@ -71,7 +77,7 @@ class SuiviVols(BaseCallback):
             self.logger.record("vol/duree_moyenne_s", float(d.mean()))
             print(f"{self.num_timesteps:>9} pas | vols récents : moyenne {d.mean():5.0f} s, "
                   f"médiane {np.median(d):5.0f} s, 20 min atteintes {np.mean(d >= 1199) * 100:3.0f} % "
-                  f"| {self.num_timesteps / (time.time() - self._debut):.0f} pas/s", flush=True)
+                  f"| {(self.num_timesteps - self._depart) / (time.time() - self._debut):.0f} pas/s", flush=True)
             self._prochain += self.tous_les
         return True
 
@@ -85,6 +91,8 @@ def main():
     ap.add_argument("--reprendre", type=Path, help="modèle .zip à continuer d'entraîner")
     ap.add_argument("--sortie", type=Path, default=DOSSIER / "ia_planeur.zip")
     ap.add_argument("--graine", type=int, default=0)
+    ap.add_argument("--penalite-roulis", type=float, default=0.0,
+                    help="pénalité par changement d'inclinaison (0.02 : vol plus coulé, moins de va-et-vient)")
     ap.add_argument("--densite-thermiques", type=float, help="thermiques par km² (défaut : 3)")
     ap.add_argument("--w-max", type=float, help="force max des thermiques en m/s (défaut : 3.5)")
     ajouter_options_perception(ap)
@@ -93,7 +101,7 @@ def main():
     # Le réseau est petit : un seul fil de calcul suffit et laisse les cœurs aux simulations
     torch.set_num_threads(1)
 
-    config = ConfigEnv(planeurs=tuple(args.planeurs), proba_pente=args.proba_pente,
+    config = ConfigEnv(planeurs=tuple(args.planeurs), proba_pente=args.proba_pente, penalite_roulis=args.penalite_roulis,
                        atmosphere=config_atmosphere(args), **config_perception(args))
     envs = make_vec_env(EnvPlaneur, n_envs=args.envs, seed=args.graine,
                         env_kwargs={"config": config}, vec_env_cls=SubprocVecEnv)
