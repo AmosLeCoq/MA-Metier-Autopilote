@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="autopilote.Tests/autopilote.Tests.csproj" />
+  <Project Path="autopilote/autopilote.csproj" Id="396d84e4-69ec-4e54-9775-b9bb14105635" />
+  <Project Path="commandes/commandes.csproj" />
+</Solution>
