@@ -20,15 +20,17 @@ f5j:
   inclinaison_max: 45.0   # °
 
 flamingo_2006:
-  description: "Flamingo 2006 — VALEURS ESTIMÉES, à remplacer par les mesures du modèle"
-  envergure: 3.0
-  surface: 0.62
-  masse: 1.60
-  cd0: 0.030
-  oswald: 0.85
-  cl_max: 1.10
-  v_max: 25.0
-  taux_roulis_max: 50.0
+  description: "Flamingo 2006 (Tangent / Graupner) — fiche constructeur via revendeurs ; à vérifier par pesée"
+  # Sources : fiches revendeurs (Icare-Icarus, AIR-RC) : envergure 2,85 m, surface 55 dm²,
+  # masse en vol 2,4–2,8 kg (version électrique), charge alaire ≈ 42–44 g/dm², profil HQ 2.5/10.
+  envergure: 2.85         # m (mesuré : fiche constructeur)
+  surface: 0.55           # m² (fiche constructeur)
+  masse: 2.50             # kg (fiche : 2,4–2,8 kg ; 2,5 = milieu bas, la variation ±20 % couvre la plage)
+  cd0: 0.028              # ESTIMÉ (fuselage fibre, aile coffrée, profil HQ fin)
+  oswald: 0.88            # ESTIMÉ (aile à volets, forme en plan à plusieurs trapèzes)
+  cl_max: 1.15            # ESTIMÉ (HQ 2.5/10 avec volets légèrement baissés)
+  v_max: 30.0             # m/s (modèle lourd et rapide)
+  taux_roulis_max: 60.0   # ESTIMÉ, ailerons sur toute l'envergure
   inclinaison_max: 45.0
 
 # Plages de variation utilisées pendant l'entraînement (« domain randomization ») :
